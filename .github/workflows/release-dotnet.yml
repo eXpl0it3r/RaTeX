@@ -1,0 +1,143 @@
+# Triggered on version tags (e.g. v0.1.4).
+# Matrix strategy:
+#   - ubuntu-latest: cross-compile ratex-ffi for linux-x64, linux-arm64, win-x64, win-arm64
+#   - macos-latest:  compile ratex-ffi for osx-x64 and osx-arm64
+# Native artifacts are uploaded per runner, then assembled and packed into a single NuGet package.
+#
+# Required secrets: NUGET_API_KEY
+name: Release .NET (NuGet)
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+
+  build-native:
+    name: Build native (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: >-
+            ${{ matrix.os == 'ubuntu-latest' &&
+              'x86_64-unknown-linux-gnu,aarch64-unknown-linux-gnu,x86_64-pc-windows-gnu' ||
+              'x86_64-apple-darwin,aarch64-apple-darwin' }}
+
+      - name: Cache Rust
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install cross (Linux runner)
+        if: matrix.os == 'ubuntu-latest'
+        run: cargo install cross --git https://github.com/cross-rs/cross
+
+      - name: Build native libraries (Linux/Windows)
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          REPO_ROOT="$(pwd)"
+          RUNTIMES="platforms/dotnet/runtimes"
+
+          build() {
+            local rust_target="$1" rid="$2" lib_name="$3"
+            cross build -p ratex-ffi --release --target "$rust_target"
+            mkdir -p "$RUNTIMES/$rid/native"
+            cp "target/$rust_target/release/$lib_name" "$RUNTIMES/$rid/native/"
+          }
+
+          build x86_64-unknown-linux-gnu   linux-x64    libratex_ffi.so
+          build aarch64-unknown-linux-gnu  linux-arm64  libratex_ffi.so
+          build x86_64-pc-windows-gnu      win-x64      ratex_ffi.dll
+
+      - name: Add Windows ARM64 Rust target (Linux runner)
+        if: matrix.os == 'ubuntu-latest'
+        run: rustup target add aarch64-pc-windows-gnullvm || true
+
+      - name: Build native libraries (macOS)
+        if: matrix.os == 'macos-latest'
+        run: |
+          RUNTIMES="platforms/dotnet/runtimes"
+
+          build() {
+            local rust_target="$1" rid="$2" lib_name="$3"
+            cargo build -p ratex-ffi --release --target "$rust_target"
+            mkdir -p "$RUNTIMES/$rid/native"
+            cp "target/$rust_target/release/$lib_name" "$RUNTIMES/$rid/native/"
+          }
+
+          build x86_64-apple-darwin   osx-x64    libratex_ffi.dylib
+          build aarch64-apple-darwin  osx-arm64  libratex_ffi.dylib
+
+      - name: Upload native artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: native-${{ matrix.os }}
+          path: platforms/dotnet/runtimes/
+
+  pack-and-publish:
+    name: Pack and publish to NuGet
+    runs-on: ubuntu-latest
+    needs: build-native
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Extract version
+        id: version
+        run: echo "version=${GITHUB_REF_NAME#v}" >> $GITHUB_OUTPUT
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.x'
+
+      - name: Download all native artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: native-*
+          path: platforms/dotnet/runtimes/
+          merge-multiple: true
+
+      - name: Build managed wrapper
+        run: dotnet build platforms/dotnet/src/RaTeX -c Release
+
+      - name: Run tests
+        run: dotnet test platforms/dotnet/src/RaTeX.Tests -c Release
+
+      - name: Pack
+        run: |
+          dotnet pack platforms/dotnet/src/RaTeX \
+            -c Release \
+            -p:Version=${{ steps.version.outputs.version }} \
+            -o platforms/dotnet/artifacts/
+
+      - name: Publish to NuGet.org
+        run: |
+          dotnet nuget push platforms/dotnet/artifacts/*.nupkg \
+            --api-key ${{ secrets.NUGET_API_KEY }} \
+            --source https://api.nuget.org/v3/index.json \
+            --skip-duplicate
+
+      - name: Upload NuGet artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ratex-nuget
+          path: platforms/dotnet/artifacts/*.nupkg
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: platforms/dotnet/artifacts/*.nupkg
+          generate_release_notes: true

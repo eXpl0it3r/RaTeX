@@ -1,0 +1,50 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFrameworks>netstandard2.0;net10.0</TargetFrameworks>
+    <LangVersion>latest</LangVersion>
+    <Nullable>enable</Nullable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <IsAotCompatible Condition="$([MSBuild]::IsTargetFrameworkCompatible('$(TargetFramework)', 'net7.0'))">true</IsAotCompatible>
+  </PropertyGroup>
+
+  <PropertyGroup>
+    <PackageId>RaTeX</PackageId>
+    <Version>0.1.4</Version>
+    <Authors>RaTeX Contributors</Authors>
+    <Description>KaTeX-compatible LaTeX math renderer for .NET. Wraps the RaTeX Rust engine via C ABI, returning a platform-agnostic DisplayList that can be rendered to any canvas.</Description>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <RepositoryUrl>https://github.com/ratex-io/ratex</RepositoryUrl>
+    <RepositoryType>git</RepositoryType>
+    <PackageTags>latex;math;katex;rendering;nuget</PackageTags>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="RaTeX.Tests" />
+  </ItemGroup>
+
+  <!-- System.Text.Json is included with net10.0; reference the NuGet package for netstandard2.0 -->
+  <ItemGroup Condition="'$(TargetFramework)' == 'netstandard2.0'">
+    <PackageReference Include="System.Text.Json" Version="10.*" />
+  </ItemGroup>
+
+  <!--
+    Native binaries are placed by build-dotnet.sh at platforms/dotnet/runtimes/{rid}/native/.
+    The wildcard below picks them up for both NuGet packaging and local test runs.
+    The directory is absent during a plain `dotnet build`; MSBuild silently skips missing globs.
+  -->
+  <ItemGroup>
+    <Content Include="../../runtimes/**"
+             PackagePath="runtimes/%(RecursiveDir)%(Filename)%(Extension)"
+             Pack="true"
+             CopyToOutputDirectory="PreserveNewest"
+             Link="runtimes/%(RecursiveDir)%(Filename)%(Extension)" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Include="../../../../README.md" Pack="true" PackagePath="\" Condition="Exists('../../../../README.md')" />
+  </ItemGroup>
+
+</Project>
